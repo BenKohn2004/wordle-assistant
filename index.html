@@ -1,0 +1,281 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wordle Assistant</title>
+<style>
+body {
+  font-family: Arial, sans-serif;
+  background: #121213;
+  color: white;
+  text-align: center;
+  padding: 20px;
+  margin: 0;
+}
+h1 { margin-bottom: 8px; }
+.subtitle { color: #aaa; margin-bottom: 24px; }
+#guess {
+  font-size: 32px;
+  font-weight: bold;
+  letter-spacing: 8px;
+  margin: 20px;
+}
+.tiles {
+  display: flex;
+  justify-content: center;
+  gap: 7px;
+  margin: 20px auto;
+}
+.tile {
+  width: 55px;
+  height: 55px;
+  border: 2px solid #565758;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 26px;
+  font-weight: bold;
+  cursor: pointer;
+  background: #121213;
+}
+.gray { background: #3a3a3c; border-color: #3a3a3c; }
+.yellow { background: #b59f3b; border-color: #b59f3b; }
+.green { background: #538d4e; border-color: #538d4e; }
+button {
+  padding: 12px 20px;
+  margin: 8px;
+  border: none;
+  border-radius: 5px;
+  font-size: 16px;
+  cursor: pointer;
+}
+.primary { background: #538d4e; color: white; }
+.secondary { background: #555; color: white; }
+.panel {
+  background: #222;
+  border-radius: 8px;
+  padding: 16px;
+  margin: 18px auto;
+  max-width: 600px;
+}
+#recommended { font-size: 30px; font-weight: bold; }
+#candidates { line-height: 1.8; overflow-wrap: anywhere; }
+#status { color: #ddd; min-height: 24px; }
+</style>
+</head>
+<body>
+<h1>Wordle Assistant</h1>
+<div class="subtitle">Greedy solver · Opening guess: RAISE</div>
+
+<div>Your current guess:</div>
+<div id="guess">RAISE</div>
+<div>Click each tile to cycle: gray → yellow → green</div>
+
+<div class="tiles" id="tiles"></div>
+
+<button class="primary" onclick="submitFeedback()">Submit Feedback</button>
+<button class="secondary" onclick="resetGame()">Reset</button>
+
+<div id="status"></div>
+
+<div class="panel">
+  <div>Recommended next guess</div>
+  <div id="recommended">RAISE</div>
+  <p id="score"></p>
+</div>
+
+<div class="panel">
+  <div><b>Remaining candidates: <span id="count">2315</span></b></div>
+  <div id="candidates"></div>
+</div>
+
+<div class="panel">
+  <b>Guess history</b>
+  <div id="history"></div>
+</div>
+
+<script>
+let answers = [];
+let guesses = [];
+let matrix = null;
+let candidates = [];
+let currentGuess = "RAISE";
+let feedback = [0,0,0,0,0];
+let history = [];
+let ready = false;
+
+function drawTiles() {
+  const container = document.getElementById("tiles");
+  container.innerHTML = "";
+  feedback.forEach((value, i) => {
+    const tile = document.createElement("div");
+    tile.className = "tile " + ["gray","yellow","green"][value];
+    tile.textContent = currentGuess[i];
+    tile.onclick = () => {
+      feedback[i] = (feedback[i] + 1) % 3;
+      drawTiles();
+    };
+    container.appendChild(tile);
+  });
+}
+
+function encodeFeedback(values) {
+  return values.reduce((n, v) => n * 3 + v, 0);
+}
+
+function bestGuess(candidateIndices) {
+  const counts = new Uint16Array(243);
+  const n = candidateIndices.length;
+  let best = -1;
+  let bestExpected = Infinity;
+  let bestWorst = Infinity;
+
+  for (let g = 0; g < guesses.length; g++) {
+    counts.fill(0);
+    const offset = g * answers.length;
+    for (let j = 0; j < n; j++) {
+      counts[matrix[offset + candidateIndices[j]]]++;
+    }
+
+    let sumSquares = 0;
+    let worst = 0;
+    for (let k = 0; k < 243; k++) {
+      const c = counts[k];
+      sumSquares += c * c;
+      if (c > worst) worst = c;
+    }
+
+    const expected = sumSquares / n;
+    if (expected < bestExpected ||
+        (expected === bestExpected && worst < bestWorst)) {
+      best = g;
+      bestExpected = expected;
+      bestWorst = worst;
+    }
+  }
+  return {word: guesses[best], expected: bestExpected, worst: bestWorst};
+}
+
+function showCandidates() {
+  const words = candidates.map(i => answers[i]);
+  document.getElementById("count").textContent = words.length;
+  document.getElementById("candidates").textContent =
+    words.length <= 100 ? words.join(", ") :
+    words.slice(0, 100).join(", ") + " …";
+}
+
+function updateHistory() {
+  document.getElementById("history").innerHTML =
+    history.map(h => h.guess + " → " + h.pattern).join("<br>");
+}
+
+function submitFeedback() {
+  if (!ready) return;
+
+  const pattern = feedback.join("");
+  history.push({guess: currentGuess, pattern});
+
+  if (pattern === "22222") {
+    document.getElementById("status").textContent = "Puzzle solved!";
+    updateHistory();
+    return;
+  }
+
+  const guessIndex = guesses.indexOf(currentGuess);
+  if (guessIndex < 0) {
+    document.getElementById("status").textContent = "Guess not found.";
+    return;
+  }
+
+  const code = encodeFeedback(feedback);
+  const offset = guessIndex * answers.length;
+  candidates = candidates.filter(i => matrix[offset + i] === code);
+
+  if (candidates.length === 0) {
+    document.getElementById("status").textContent =
+      "No matching answers. Check your feedback.";
+    return;
+  }
+
+  showCandidates();
+  updateHistory();
+
+  if (candidates.length === 1) {
+    currentGuess = answers[candidates[0]];
+    document.getElementById("recommended").textContent = currentGuess;
+    document.getElementById("score").textContent = "Only one candidate remains.";
+  } else {
+    const result = bestGuess(candidates);
+    currentGuess = result.word;
+    document.getElementById("recommended").textContent = result.word;
+    document.getElementById("score").textContent =
+      "Expected remaining: " + result.expected.toFixed(2) +
+      " · Worst case: " + result.worst;
+  }
+
+  document.getElementById("guess").textContent = currentGuess;
+  document.getElementById("status").textContent =
+    candidates.length + " candidates remain.";
+  feedback = [0,0,0,0,0];
+  drawTiles();
+}
+
+function resetGame() {
+  candidates = answers.map((_, i) => i);
+  currentGuess = "RAISE";
+  feedback = [0,0,0,0,0];
+  history = [];
+  document.getElementById("guess").textContent = currentGuess;
+  document.getElementById("recommended").textContent = currentGuess;
+  document.getElementById("score").textContent = "";
+  document.getElementById("status").textContent = "";
+  updateHistory();
+  showCandidates();
+  drawTiles();
+}
+
+async function loadData() {
+  try {
+    document.getElementById("status").textContent = "Loading Wordle data...";
+    const [a, g, m] = await Promise.all([
+      fetch("answers.txt").then(r => {
+        if (!r.ok) throw new Error("answers.txt not found");
+        return r.text();
+      }),
+      fetch("guesses.txt").then(r => {
+        if (!r.ok) throw new Error("guesses.txt not found");
+        return r.text();
+      }),
+      fetch("feedback_matrix.bin").then(r => {
+        if (!r.ok) throw new Error("feedback_matrix.bin not found");
+        return r.arrayBuffer();
+      })
+    ]);
+
+    answers = a.trim().split(/\r?\n/);
+    guesses = g.trim().split(/\r?\n/);
+    matrix = new Uint8Array(m);
+
+    if (matrix.length !== answers.length * guesses.length) {
+      throw new Error("Matrix dimensions do not match word lists.");
+    }
+
+    const initialIndex = guesses.indexOf("RAISE");
+    if (initialIndex < 0) throw new Error("RAISE is missing from guesses.");
+
+    ready = true;
+    resetGame();
+    document.getElementById("status").textContent = "Ready!";
+  } catch (error) {
+    document.getElementById("status").textContent =
+      "Loading error: " + error.message;
+  }
+}
+
+drawTiles();
+loadData();
+</script>
+</body>
+</html>
